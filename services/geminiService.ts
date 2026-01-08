@@ -3,17 +3,14 @@ import { SYSTEM_INSTRUCTION } from "../constants";
 import { UserContext } from "../types";
 
 let chatSession: Chat | null = null;
-let currentAiInstance: GoogleGenAI | null = null;
 
+// Helper to always get a fresh instance with the latest API KEY
 const getAiInstance = () => {
   if (!process.env.API_KEY) {
-    throw new Error("API Key is missing.");
+    throw new Error("API Key is missing. Please select a key.");
   }
-  // Singleton-like pattern but ensures fresh key if env changes theoretically
-  if (!currentAiInstance) {
-    currentAiInstance = new GoogleGenAI({ apiKey: process.env.API_KEY });
-  }
-  return currentAiInstance;
+  // Always create a new instance to ensure we use the most up-to-date API key
+  return new GoogleGenAI({ apiKey: process.env.API_KEY });
 };
 
 export const initializeChat = async (context: UserContext) => {
@@ -54,8 +51,6 @@ export const sendMessageToGemini = async (message: string) => {
 };
 
 export const updateContextInSession = async (context: UserContext) => {
-    // Since we can't easily update system instructions mid-chat in a stateful way without restarting,
-    // we will send a hidden prompt to the model to update its context.
     if (!chatSession) return;
 
     const contextUpdateMessage = `
@@ -66,8 +61,6 @@ export const updateContextInSession = async (context: UserContext) => {
       - 특이사항: ${context.dietaryNotes || '없음'}
     `;
     
-    // We send this message but we might not want to show the output to the user immediately,
-    // or we just assume the next user prompt will use this context. 
-    // For simplicity in this architecture, we send it as a standard message but purely for context injection.
+    // Send a message to update context silently (from user perspective)
     await chatSession.sendMessage({ message: contextUpdateMessage });
 };

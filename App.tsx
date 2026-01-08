@@ -1,14 +1,29 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Message, UserContext } from './types';
 import { INITIAL_WELCOME_MESSAGE } from './constants';
 import { initializeChat, sendMessageToGemini, updateContextInSession } from './services/geminiService';
 import ChatMessage from './components/ChatMessage';
 import ContextPanel from './components/ContextPanel';
-import { Send, Menu, Loader2, Sparkles } from 'lucide-react';
+import { Send, Menu, Loader2, Sparkles, KeyRound } from 'lucide-react';
 import { GenerateContentResponse } from '@google/genai';
 
+// Extend Window interface for AI Studio integration
+declare global {
+  interface AIStudio {
+    hasSelectedApiKey(): Promise<boolean>;
+    openSelectKey(): Promise<void>;
+  }
+  interface Window {
+    aistudio?: AIStudio;
+  }
+}
+
 const App: React.FC = () => {
-  // State
+  // Authentication State
+  const [hasApiKey, setHasApiKey] = useState<boolean>(false);
+  const [isCheckingKey, setIsCheckingKey] = useState<boolean>(true);
+
+  // App State
   const [messages, setMessages] = useState<Message[]>([
     { id: 'welcome', role: 'model', content: INITIAL_WELCOME_MESSAGE }
   ]);
@@ -26,21 +41,43 @@ const App: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isInitialized = useRef(false);
 
-  // Initialize Chat Session on Mount
+  // Check for API Key on Mount
   useEffect(() => {
-    const init = async () => {
+    const checkApiKey = async () => {
       try {
-        await initializeChat(userContext);
-        isInitialized.current = true;
-      } catch (error) {
-        console.error("Failed to initialize chat:", error);
+        if (window.aistudio) {
+          const hasKey = await window.aistudio.hasSelectedApiKey();
+          setHasApiKey(hasKey);
+        } else {
+          // Fallback for environments without window.aistudio (e.g. local dev)
+          // We assume process.env.API_KEY is available or handled otherwise
+          setHasApiKey(true);
+        }
+      } catch (e) {
+        console.error("Error checking API key:", e);
+        setHasApiKey(false);
+      } finally {
+        setIsCheckingKey(false);
       }
     };
-    if (!isInitialized.current) {
-        init();
-    }
+    checkApiKey();
+  }, []);
+
+  // Initialize Chat Session when Key is ready
+  useEffect(() => {
+    const init = async () => {
+      if (hasApiKey && !isInitialized.current) {
+        try {
+          await initializeChat(userContext);
+          isInitialized.current = true;
+        } catch (error) {
+          console.error("Failed to initialize chat:", error);
+        }
+      }
+    };
+    init();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Only run once
+  }, [hasApiKey]);
 
   // Auto-scroll to bottom
   const scrollToBottom = () => {
@@ -52,6 +89,20 @@ const App: React.FC = () => {
   }, [messages, isLoading]);
 
   // Handlers
+  const handleSelectKey = async () => {
+    if (window.aistudio) {
+      try {
+        await window.aistudio.openSelectKey();
+        // Race condition mitigation: Assume success and proceed
+        setHasApiKey(true);
+        // Reset initialization to force fresh session with new key
+        isInitialized.current = false;
+      } catch (e) {
+        console.error("Failed to select key:", e);
+      }
+    }
+  };
+
   const handleSendMessage = async () => {
     if (!input.trim() || isLoading) return;
 
@@ -94,8 +145,22 @@ const App: React.FC = () => {
           }
       }
 
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
+      
+      // Handle "Requested entity was not found" error by forcing re-login
+      if (error.message && error.message.includes('Requested entity was not found')) {
+        setHasApiKey(false);
+        isInitialized.current = false;
+        setMessages(prev => [...prev, { 
+          id: Date.now().toString(), 
+          role: 'model', 
+          content: "⚠️ API 키 인증에 실패했습니다. 다시 키를 선택해주세요.",
+          isError: true 
+        }]);
+        return;
+      }
+
       setMessages(prev => [...prev, { 
         id: Date.now().toString(), 
         role: 'model', 
@@ -111,7 +176,6 @@ const App: React.FC = () => {
       try {
           setIsLoading(true);
           await updateContextInSession(userContext);
-          // Optional: Add a system message locally to show it was updated
           setMessages(prev => [...prev, {
               id: Date.now().toString(),
               role: 'model',
@@ -134,6 +198,39 @@ const App: React.FC = () => {
     }
   };
 
+  // Render Login Screen if no API Key
+  if (!hasApiKey && !isCheckingKey) {
+    return (
+      <div className="flex flex-col items-center justify-center h-screen bg-slate-50 p-4">
+        <div className="bg-white p-8 rounded-3xl shadow-xl text-center max-w-md w-full border border-slate-100">
+          <div className="bg-orange-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 text-orange-600">
+             <Sparkles size={40} />
+          </div>
+          <h1 className="text-2xl font-bold text-slate-800 mb-2">MenuGenie</h1>
+          <p className="text-slate-500 mb-8 leading-relaxed">
+            나만의 AI 메뉴 컨설턴트, 메뉴지니입니다.<br/>
+            시작하려면 Google API 키를 선택해주세요.
+          </p>
+          
+          <button 
+            onClick={handleSelectKey}
+            className="w-full py-3.5 px-6 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white rounded-xl font-medium transition-colors flex items-center justify-center gap-2 shadow-lg shadow-orange-200"
+          >
+            <KeyRound size={20} />
+            API 키 선택하고 시작하기
+          </button>
+          
+          <div className="mt-6 text-xs text-slate-400">
+            <a href="https://ai.google.dev/gemini-api/docs/billing" target="_blank" rel="noopener noreferrer" className="underline hover:text-slate-600">
+              API 키 및 요금 관련 정보 확인하기
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Render Main App
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       {/* Sidebar (Desktop: Fixed, Mobile: Toggleable) */}
@@ -172,8 +269,18 @@ const App: React.FC = () => {
                 <h1 className="text-lg md:text-xl font-bold text-slate-800 tracking-tight">MenuGenie</h1>
             </div>
           </div>
-          <div className="text-xs text-slate-500 hidden sm:block">
-            Gemini 3 Flash Powered
+          <div className="flex items-center gap-4">
+             <div className="text-xs text-slate-500 hidden sm:block">
+               Gemini 3 Flash Powered
+             </div>
+             {/* Key Reset Button (Optional, purely for UX in case user wants to switch keys) */}
+             <button 
+                onClick={() => { setHasApiKey(false); isInitialized.current = false; }}
+                className="text-slate-400 hover:text-orange-600 transition-colors"
+                title="API 키 변경"
+             >
+                <KeyRound size={16} />
+             </button>
           </div>
         </header>
 
